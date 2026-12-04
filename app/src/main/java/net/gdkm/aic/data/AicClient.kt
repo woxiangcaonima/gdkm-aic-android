@@ -63,22 +63,58 @@ class AicClient(private val store: LocalStore? = null) {
         return b
     }
 
-    /** 手动跟随 302，返回最终页面 HTML（OkHttp 里关掉了自动重定向，方便逐步建会话） */
-    private fun follow(url: String, referer: String? = null, maxHops: Int = 8, asString: Boolean = true): String {
-        var current = url
+    private val jsRedirectHref =
+        Regex("""(?:top\.|window\.|parent\.)?location(?:\.href)?\s*=\s*['"]([^'"]+)['"]""")
+    private val jsRedirectReplace = Regex("""location\.replace\(\s*['"]([^'"]+)['"]""")
+    private val metaRefresh = Regex("""http-equiv=["']refresh["'][^>]*url=([^"'>]+)""")
+
+    /** http 的子系统地址升到 https，免得 Android 把明文请求拦掉 */
+    private fun normalize(url: String): String = url
+        .replace("http://jw.gdkm.edu.cn", "https://jw.gdkm.edu.cn")
+        .replace("http://aic.gdkm.edu.cn", "https://aic.gdkm.edu.cn")
+
+    private fun resolve(base: String, target: String): String =
+        if (target.startsWith("http")) target else URI(base).resolve(target).toString()
+
+    private fun findRedirect(text: String): String? =
+        jsRedirectHref.find(text)?.groupValues?.get(1)
+            ?: jsRedirectReplace.find(text)?.groupValues?.get(1)
+            ?: metaRefresh.find(text)?.groupValues?.get(1)?.trim()
+
+    /**
+     * 手动跟随跳转。
+     *
+     * 强智这套系统不总是用 302：没有登录态访问 /jsxsd/ 时，它返回一个 200 的 HTML，
+     * 里面用 `location.href='...'` 跳到统一认证。只处理 Location 头会让登录停在那页，
+     * 所以这里两种跳法都跟。
+     */
+    private fun follow(url: String, referer: String? = null, maxHops: Int = 9): String {
+        var current = normalize(url)
         var ref = referer
         var hops = 0
         while (hops < maxHops) {
+            var nextUrl: String? = null
+            var body = ""
             client.newCall(build(current, ref).build()).execute().use { resp ->
                 val loc = resp.header("Location")
+                val text = resp.body?.string().orEmpty()
                 if (resp.code in 300..399 && !loc.isNullOrEmpty()) {
-                    ref = current
-                    current = if (loc.startsWith("http")) loc else URI(current).resolve(loc).toString()
-                    hops++
+                    nextUrl = resolve(current, loc)
                 } else {
-                    return if (asString) resp.body?.string().orEmpty() else resp.code.toString()
+                    body = text
+                    if (resp.code == 200) {
+                        val js = findRedirect(text)
+                        if (!js.isNullOrEmpty() && text.length < 8000) {
+                            nextUrl = resolve(current, js)
+                        }
+                    }
                 }
             }
+            val target = nextUrl
+            if (target == null) return body
+            ref = current
+            current = normalize(target)
+            hops++
         }
         return ""
     }
@@ -144,16 +180,22 @@ class AicClient(private val store: LocalStore? = null) {
             follow("$JW/jsxsd/", "$JW/")
 
             // 5. 读课表参数，顺便验证 jw 会话是否真的通了
-            loadMeta()
-            check(kbjcmsid.isNotEmpty()) { "登录成功，但新教务没给课表参数（教务会话没建起来）" }
+            val mainHtml = loadMeta()
+            check(kbjcmsid.isNotEmpty()) {
+                when {
+                    mainHtml.isEmpty() -> "新教务没有响应，检查网络或学校是否拦截了校外访问"
+                    mainHtml.contains("cas_server") -> "新教务会话没建起来，被弹回统一登录"
+                    else -> "教务页面能打开，但没找到课表参数（页面 ${mainHtml.length} 字符）"
+                }
+            }
         }
     }
 
     // ---------------- 页面参数 ----------------
 
-    private fun loadMeta() {
+    private fun loadMeta(): String {
         val html = follow(REFERER_MAIN, "$JW/jsxsd/framework/xsMainV.htmlx")
-        if (html.isEmpty()) return
+        if (html.isEmpty()) return html
 
         val doc = Jsoup.parse(html)
 
@@ -170,6 +212,7 @@ class AicClient(private val store: LocalStore? = null) {
             semester = Regex("""xnxq01id="\+"([^"]+)"""")
                 .find(html)?.groupValues?.get(1).orEmpty()
         }
+        return html
     }
 
     // ---------------- 课表 ----------------
