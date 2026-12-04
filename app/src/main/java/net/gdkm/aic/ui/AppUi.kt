@@ -601,11 +601,24 @@ private fun ScheduleBody(
                                 Modifier.weight(1f).fillMaxHeight()
                                     .border(0.5.dp, HairLine)
                             ) {
-                                val course = courses.firstOrNull {
+                                val cell = courses.filter {
                                     it.blockIndex == b && dayIndexOf(it.day) == d
                                 }
-                                if (course != null) {
-                                    CourseCard(course) { onSelect(course) }
+                                if (cell.isNotEmpty()) {
+                                    Box(Modifier.fillMaxSize()) {
+                                        CourseCard(cell.first()) { onSelect(cell.first()) }
+                                        // 同一格有两门以上（不同周次交替）时标个角标，不再静默吞掉
+                                        if (cell.size > 1) {
+                                            Text(
+                                                "${cell.size}门",
+                                                modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(Ink).padding(horizontal = 2.dp, vertical = 1.dp),
+                                                fontSize = 6.sp,
+                                                color = White
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

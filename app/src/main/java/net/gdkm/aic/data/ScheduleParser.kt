@@ -66,9 +66,29 @@ data class WeekMeta(
 object ScheduleParser {
 
     private val TIME_RE = Regex("""(\d{1,2}:\d{2})~(\d{1,2}:\d{2})""")
-    private val SEC_RE = Regex("""（(\d{2})、(\d{2})小节）""")
+    // 服务端写的是半角括号 "(01、02小节)"，以前只认全角，结果节次全解析成 0
+    private val SEC_RE = Regex("""[（(]\s*(\d{1,2})\s*[、,，\-~至]\s*(\d{1,2})\s*小节\s*[）)]""")
+    // 兜底：标签里的"第一大节"
+    private val BLOCK_RE = Regex("""第([一二三四五六七八九十]+)大节""")
     private val PERIOD_RE = Regex("""\d+~\d+节""")
     private val DATE_RE = Regex("""\d{1,2}-\d{1,2}""")
+
+    private val CN_NUM = mapOf(
+        '一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5,
+        '六' to 6, '七' to 7, '八' to 8, '九' to 9, '十' to 10
+    )
+
+    private fun cnToInt(s: String): Int? {
+        if (s.isEmpty()) return null
+        if (s == "十") return 10
+        if (s.contains("十")) {
+            val parts = s.split("十")
+            val tens = parts.getOrNull(0)?.firstOrNull()?.let { CN_NUM[it] } ?: 0
+            val ones = parts.getOrNull(1)?.firstOrNull()?.let { CN_NUM[it] } ?: 0
+            return if (tens == 0) 10 + ones else tens * 10 + ones
+        }
+        return CN_NUM[s.first()]
+    }
 
     /** 解析表头日期，用于确定教学周锚点 */
     fun parseMeta(html: String): WeekMeta {
@@ -167,8 +187,16 @@ object ScheduleParser {
             val startTime = tm?.groupValues?.get(1).orEmpty()
             val endTime = tm?.groupValues?.get(2).orEmpty()
             val sm = SEC_RE.find(label)
-            val secStart = sm?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            val secEnd = sm?.groupValues?.get(2)?.toIntOrNull() ?: 0
+            var secStart = sm?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            var secEnd = sm?.groupValues?.get(2)?.toIntOrNull() ?: 0
+            if (secStart == 0) {
+                // 节次没解析出来时，用"第X大节"推：一大节 = 1~2 小节
+                val blockNo = BLOCK_RE.find(label)?.groupValues?.get(1)?.let { cnToInt(it) }
+                if (blockNo != null && blockNo > 0) {
+                    secStart = (blockNo - 1) * 2 + 1
+                    secEnd = secStart + 1
+                }
+            }
 
             for (li in td.select("li.courselists-item")) {
                 val name = li.selectFirst(".qz-hasCourse-title")?.text()?.trim().orEmpty()
