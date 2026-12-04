@@ -8,6 +8,7 @@ import okhttp3.Request
 import org.jsoup.Jsoup
 import java.net.URI
 import java.net.URLEncoder
+import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
 /**
@@ -23,7 +24,10 @@ import java.util.concurrent.TimeUnit
  * 第 5 步按周请求，所以每一周拿到的都是服务器当下的真实课表，
  * 不是从单周快照推算出来的。
  */
-class AicClient {
+class AicClient(private val store: LocalStore? = null) {
+
+    /** 一周的抓取结果：课程 + 由表头反推出的第 1 周周一 */
+    data class WeekResult(val courses: List<Course>, val weekOneMonday: LocalDate?)
 
     private val jar = MemoryCookieJar()
 
@@ -163,10 +167,15 @@ class AicClient {
     // ---------------- 课表 ----------------
 
     /**
-     * 拉取某一周的真实课表。
+     * 拉取某一周的真实课表，并顺手用表头日期校准教学周锚点。
+     *
+     * 锚点做法：表头写着"周一 11-30"，说明这一周是 11-30 开始；
+     * 那么第 1 周周一 = 11-30 − (week − 1) × 7 天。
+     * 这样不用硬编码开学日期，换学期也不会错位。
+     *
      * @param week 周次，从 1 开始
      */
-    suspend fun fetchWeek(week: Int): List<Course> = withContext(Dispatchers.IO) {
+    suspend fun fetchWeek(week: Int): WeekResult = withContext(Dispatchers.IO) {
         if (kbjcmsid.isEmpty() || semester.isEmpty()) loadMeta()
 
         val url = "$JW/jsxsd/framework/mainV_index_loadkb.htmlx" +
@@ -178,11 +187,23 @@ class AicClient {
             throw IllegalStateException("登录已过期，请重新登录")
         }
 
-        ScheduleParser.parse(html).sortedWith(
+        val (meta, parsed) = ScheduleParser.parseAll(html)
+        val anchor = meta.weekOneMonday(week)
+        if (anchor != null) store?.saveAnchor(anchor)
+
+        val courses = parsed.sortedWith(
             compareBy<Course> { dayOrder.indexOf(it.day).let { i -> if (i < 0) 99 else i } }
                 .thenBy { it.startTime }
         )
+        store?.saveWeek(week, courses)
+        WeekResult(courses, anchor)
     }
+
+    /** 本地缓存的某一周（没有就返回 null） */
+    fun cachedWeek(week: Int): List<Course>? = store?.loadWeek(week)
+
+    /** 已校准的第 1 周周一 */
+    fun weekOneMonday(): LocalDate? = store?.loadAnchor()
 
     fun clearSession() {
         jar.clear()

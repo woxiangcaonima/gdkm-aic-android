@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import net.gdkm.aic.data.AicClient
 import net.gdkm.aic.data.Course
+import net.gdkm.aic.data.LocalStore
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
@@ -58,8 +60,17 @@ private val Muted = Color(0xFF8494A3)
 private val HairLine = Color(0xFFF0F3F6)
 private val White = Color(0xFFFFFFFF)
 
-private val TERM_START: LocalDate = LocalDate.of(2026, 8, 31)
+/** 只在完全没拿到服务端校历时兜底用，正常走 anchor */
+private val FALLBACK_TERM_START: LocalDate = LocalDate.of(2026, 8, 31)
 private const val TOTAL_WEEKS = 20
+
+private fun weekOne(anchor: LocalDate?): LocalDate = anchor ?: FALLBACK_TERM_START
+
+private fun dateOf(anchor: LocalDate?, week: Int, dayIndex: Int): LocalDate =
+    weekOne(anchor).plusDays((((week - 1) * 7) + dayIndex).toLong())
+
+private fun weekOf(date: LocalDate, anchor: LocalDate?): Int =
+    (ChronoUnit.DAYS.between(weekOne(anchor), date).toInt() / 7) + 1
 
 private val DAY_NAMES = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 private val BLOCKS = listOf(
@@ -88,11 +99,8 @@ private fun colorOf(name: String): Palette {
     return PALETTE[h % PALETTE.size]
 }
 
-private fun weekOf(date: LocalDate): Int =
-    (ChronoUnit.DAYS.between(TERM_START, date).toInt() / 7) + 1
-
-private fun dateText(week: Int, dayIndex: Int): String {
-    val d = TERM_START.plusDays((((week - 1) * 7) + dayIndex).toLong())
+private fun dateText(anchor: LocalDate?, week: Int, dayIndex: Int): String {
+    val d = dateOf(anchor, week, dayIndex)
     return "%02d-%02d".format(d.monthValue, d.dayOfMonth)
 }
 
@@ -103,7 +111,8 @@ private fun dayIndexOf(day: String): Int {
 
 @Composable
 fun App() {
-    val client = remember { AicClient() }
+    val context = LocalContext.current
+    val client = remember { AicClient(LocalStore(context.applicationContext)) }
     var loggedIn by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -208,21 +217,33 @@ private fun LoginArea(busy: Boolean, error: String?, onLogin: (String, String) -
 @Composable
 private fun ScheduleTab(client: AicClient, onLogout: () -> Unit) {
     var tab by remember { mutableStateOf(0) }
-    var week by remember { mutableStateOf(weekOf(LocalDate.now()).coerceIn(1, TOTAL_WEEKS)) }
+    var anchor by remember { mutableStateOf(client.weekOneMonday()) }
+    var week by remember {
+        mutableStateOf(
+            weekOf(LocalDate.now(), client.weekOneMonday()).coerceIn(1, TOTAL_WEEKS)
+        )
+    }
     var courses by remember { mutableStateOf<List<Course>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var offline by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Course?>(null) }
 
     LaunchedEffect(week, tab) {
         if (tab == 0) {
-            loading = true
+            val cached = client.cachedWeek(week)
+            courses = cached.orEmpty()
+            offline = false
             error = null
+            loading = true
             runCatching { client.fetchWeek(week) }
-                .onSuccess { courses = it }
+                .onSuccess {
+                    courses = it.courses
+                    it.weekOneMonday?.let { d -> anchor = d }
+                }
                 .onFailure {
-                    courses = emptyList()
-                    error = it.message ?: "加载失败"
+                    offline = cached != null
+                    if (cached == null) error = it.message ?: "加载失败"
                 }
             loading = false
         }
@@ -245,10 +266,12 @@ private fun ScheduleTab(client: AicClient, onLogout: () -> Unit) {
             when (tab) {
                 0 -> ScheduleBody(
                     week = week,
+                    anchor = anchor,
                     onWeek = { week = it },
                     courses = courses,
                     loading = loading,
                     error = error,
+                    offline = offline,
                     onSelect = { selected = it }
                 )
                 else -> Placeholder(tab, onLogout)
@@ -290,10 +313,12 @@ private fun DetailRow(label: String, value: String) {
 @Composable
 private fun ScheduleBody(
     week: Int,
+    anchor: LocalDate?,
     onWeek: (Int) -> Unit,
     courses: List<Course>,
     loading: Boolean,
     error: String?,
+    offline: Boolean,
     onSelect: (Course) -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -311,7 +336,7 @@ private fun ScheduleBody(
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("第 $week 周", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Ink)
                 Text(
-                    "${dateText(week, 0)} ~ ${dateText(week, 6)}",
+                    "${dateText(anchor, week, 0)} ~ ${dateText(anchor, week, 6)}",
                     fontSize = 10.sp,
                     color = Muted
                 )
@@ -320,6 +345,20 @@ private fun ScheduleBody(
                 Text("›", fontSize = 18.sp, color = Green)
             }
         }
+
+        Text(
+            text = if (offline) {
+                "离线缓存 · 没连上学校服务器"
+            } else {
+                "校历锚点：第 1 周 " + "%02d-%02d".format(
+                    weekOne(anchor).monthValue,
+                    weekOne(anchor).dayOfMonth
+                ) + "（来自教务表头）"
+            },
+            fontSize = 9.sp,
+            color = if (offline) Color(0xFFE07A3C) else Muted,
+            modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp)
+        )
 
         Box(
             Modifier.weight(1f).padding(horizontal = 12.dp)
@@ -340,7 +379,7 @@ private fun ScheduleBody(
                                 fontWeight = FontWeight.SemiBold,
                                 color = Ink
                             )
-                            Text(dateText(week, d), fontSize = 8.sp, color = Muted)
+                            Text(dateText(anchor, week, d), fontSize = 8.sp, color = Muted)
                         }
                     }
                 }

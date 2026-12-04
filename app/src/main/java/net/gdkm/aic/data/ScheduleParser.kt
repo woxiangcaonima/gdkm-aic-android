@@ -2,6 +2,8 @@ package net.gdkm.aic.data
 
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import java.util.IdentityHashMap
 
 /**
@@ -18,7 +20,7 @@ import java.util.IdentityHashMap
  * @param periodText   原始节次文本，如"01~04节"
  * @param weekText     原始周次文本，如"[4,10,14,16周] 星期四"
  * @param room         上课地点
- * @param blockLabel   所在大节标签，如"第一大节（01、02小节）08:30~10:00"
+ * @param blockLabel   所在大节标签
  */
 data class Course(
     val day: String,
@@ -34,29 +36,77 @@ data class Course(
     val room: String,
     val blockLabel: String
 ) {
-    /** 落在第几个大节（0 起），用于网格定位 */
+    /** 落在第几个大节（0 起） */
     val blockIndex: Int get() = if (sectionStart <= 0) 0 else (sectionStart - 1) / 2
 }
 
 /**
- * 强智 jsxsd 课表解析器。
+ * 一周课表的表头信息。
  *
- * 表格结构：
- *   table#timetable
- *     thead th        第 1 列"节次"，其余"周一 11-30"
- *     tbody tr td     首列大节标签，其余各天单元格
- *       div.td-cell > ul.courselists > li.courselists-item
- *         .qz-hasCourse-title      课程名
- *         .qz-hasCourse-detailitem 教师 / 节次 / 周次+星期 / 地点
+ * 强智的课表表头本身就写着真实日期（"周一 11-30"），
+ * 所以「第 1 周是哪天」这件事不用猜、也不用让用户填开学日期，
+ * 直接从服务端返回的任意一周反推即可：
  *
- * 注意：单元格有 rowspan，跨节课程会占多行；必须做网格映射并按 td 去重，
- * 否则同一门课在解析结果里会重复出现（11 门课会变成 13 条）。
+ *     第 1 周周一 = 该周周一 − (周次 − 1) × 7 天
  */
+data class WeekMeta(
+    /** 这一周的周一日期，解析失败为 null */
+    val mondayDate: LocalDate?,
+    /** 表头七天的日期，解析失败为空 */
+    val dates: List<LocalDate>
+) {
+    /**
+     * 由这一周反推第 1 周周一。
+     * @param week 这次请求的周次（1 起）
+     */
+    fun weekOneMonday(week: Int): LocalDate? =
+        mondayDate?.minusWeeks((week - 1).coerceAtLeast(0).toLong())
+}
+
 object ScheduleParser {
 
     private val TIME_RE = Regex("""(\d{1,2}:\d{2})~(\d{1,2}:\d{2})""")
     private val SEC_RE = Regex("""（(\d{2})、(\d{2})小节）""")
     private val PERIOD_RE = Regex("""\d+~\d+节""")
+    private val DATE_RE = Regex("""\d{1,2}-\d{1,2}""")
+
+    /** 解析表头日期，用于确定教学周锚点 */
+    fun parseMeta(html: String): WeekMeta {
+        if (html.isEmpty()) return WeekMeta(null, emptyList())
+        val table = Jsoup.parse(html).getElementById("timetable")
+            ?: return WeekMeta(null, emptyList())
+
+        val headers = table.select("thead th").map { it.text().trim() }
+        if (headers.size < 2) return WeekMeta(null, emptyList())
+
+        val dates = headers.drop(1).mapNotNull { toLocalDate(DATE_RE.find(it)?.value) }
+        val monday = dates.firstOrNull()
+        return WeekMeta(monday, dates)
+    }
+
+    fun parseAll(html: String): Pair<WeekMeta, List<Course>> =
+        parseMeta(html) to parse(html)
+
+    /**
+     * 把 "11-30" 变成 LocalDate。
+     * 表头不带年份，取离今天最近的那一年（跨年时自动落到上一年或下一年）。
+     */
+    fun toLocalDate(md: String?, today: LocalDate = LocalDate.now()): LocalDate? {
+        if (md == null) return null
+        val parts = md.split("-")
+        val month = parts.getOrNull(0)?.toIntOrNull() ?: return null
+        val day = parts.getOrNull(1)?.toIntOrNull() ?: return null
+
+        fun of(year: Int) = runCatching { LocalDate.of(year, month, day) }.getOrNull()
+
+        var date = of(today.year) ?: return null
+        if (ChronoUnit.DAYS.between(today, date) > 182) {
+            date = of(today.year - 1) ?: date
+        } else if (ChronoUnit.DAYS.between(today, date) < -182) {
+            date = of(today.year + 1) ?: date
+        }
+        return date
+    }
 
     fun parse(html: String): List<Course> {
         if (html.isEmpty()) return emptyList()

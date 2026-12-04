@@ -13,8 +13,10 @@
 4. `GET /jsxsd/framework/xsMainV_new.htmlx` 解析 `kbjcmsid`（节次模式）与学期 `2026-2027-1`
 5. `GET /jsxsd/framework/mainV_index_loadkb.htmlx?zc=<周>&kbjcmsid=<id>&xnxq01id=<学期>&xswk=false`
 6. Jsoup 解析 `table#timetable`，处理 rowspan 并去重，得到该周真实课程
+7. 从表头日期（"周一 11-30"）反推「第 1 周是哪天」，存为本机锚点 —— 不硬编码开学日期，换学期自动校准
 
 所以翻到第 15 周、第 16 周，看到的都是服务器当周返回的内容，调课、串课也会跟着变。
+拿到的每一周会缓存到本机，再打开先显示、断网也能看。
 
 ## 目录
 
@@ -52,6 +54,15 @@ app/src/main/java/net/gdkm/aic/
 - 图书馆、易班、超星这些是第三方系统，需要各自登录，只能后续用 WebView 或跳转。
 - 登录失败常见原因：密码错、账号被锁 30 分钟、或学校改了 CAS 页面字段。
 - 没做「记住密码」，App 关闭后会话失效，需要重新登录。
+
+## 设计参考
+
+架构上参考了郑州大学的开源校园客户端 [3beuml/ZZUPocket](https://github.com/3beuml/ZZUPocket)（MIT）的公开思路，
+**没有拷贝其代码**：
+
+- 教学周不能靠硬编码开学日期，要有一个显式的「周次锚点」，并且能说明来源
+- 课表落本地库，先显示缓存再刷新
+- 令牌/凭据只在本机，不经过任何自建中转服务器
 
 ## 许可
 
