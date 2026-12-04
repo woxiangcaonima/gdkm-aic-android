@@ -51,6 +51,7 @@ import net.gdkm.aic.data.AicClient
 import net.gdkm.aic.data.Course
 import net.gdkm.aic.data.LocalStore
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.temporal.ChronoUnit
 
 private val Green = Color(0xFF0FAE87)
@@ -212,6 +213,182 @@ private fun LoginArea(busy: Boolean, error: String?, onLogin: (String, String) -
     }
 }
 
+/* ==================== 首页 ==================== */
+
+private fun weekdayLabel(d: LocalDate): String = "周" + "一二三四五六日"[d.dayOfWeek.value - 1]
+
+private fun startMinutes(t: String): Int {
+    val p = t.split(":")
+    return (p.getOrNull(0)?.toIntOrNull() ?: 0) * 60 + (p.getOrNull(1)?.toIntOrNull() ?: 0)
+}
+
+private fun countdownText(now: Int, start: Int): String {
+    val diff = start - now
+    if (diff <= 0) return "正在上课"
+    val h = diff / 60
+    val m = diff % 60
+    return if (h > 0) "${h} 小时 ${m} 分" else "${m} 分钟"
+}
+
+@Composable
+private fun HomeTab(
+    courses: List<Course>,
+    loading: Boolean,
+    error: String?,
+    offline: Boolean,
+    onGoSchedule: () -> Unit
+) {
+    val today = LocalDate.now()
+    val todayIdx = today.dayOfWeek.value - 1
+    val todayCourses = courses.filter { dayIndexOf(it.day) == todayIdx }
+    val nowMinutes = LocalTime.now().let { it.hour * 60 + it.minute }
+    val next = todayCourses.firstOrNull { startMinutes(it.startTime) > nowMinutes }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+
+        // 下一节课
+        Column(
+            Modifier.padding(horizontal = 14.dp).padding(top = 12.dp)
+                .fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(White)
+                .padding(18.dp)
+        ) {
+            Text("下一节课", fontSize = 10.sp, color = Muted)
+            Spacer(Modifier.height(7.dp))
+            when {
+                loading && courses.isEmpty() -> Text("加载中…", fontSize = 13.sp, color = Muted)
+                !error.isNullOrEmpty() && courses.isEmpty() ->
+                    Text(error, fontSize = 11.sp, color = Color(0xFFD1483C))
+                next != null -> {
+                    Text(
+                        next.name,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${next.startTime} - ${next.endTime}",
+                            fontSize = 13.sp,
+                            color = Green,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            next.room.replace("教学楼", ""),
+                            fontSize = 12.sp,
+                            color = Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        countdownText(nowMinutes, startMinutes(next.startTime)) + " · " + next.teacher,
+                        fontSize = 10.sp,
+                        color = Muted
+                    )
+                }
+                todayCourses.isEmpty() ->
+                    Text("今天没课，可以歇一天", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Ink)
+                else ->
+                    Text("今天的课都上完了", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Ink)
+            }
+        }
+
+        // 今日课程
+        Text(
+            "今日 ${todayCourses.size} 节",
+            fontSize = 10.sp,
+            color = Muted,
+            modifier = Modifier.padding(start = 18.dp, top = 16.dp, bottom = 6.dp)
+        )
+
+        if (todayCourses.isEmpty()) {
+            Box(
+                Modifier.padding(horizontal = 14.dp).fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp)).background(White).padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("今天没有课", fontSize = 11.sp, color = Muted)
+            }
+        } else {
+            for (c in todayCourses) {
+                val done = startMinutes(c.endTime) < nowMinutes
+                Row(
+                    Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp)
+                        .fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(White)
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.width(52.dp)) {
+                        Text(
+                            c.startTime,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (done) Muted else Ink
+                        )
+                        Text(c.endTime, fontSize = 9.sp, color = Muted)
+                    }
+                    Box(
+                        Modifier.width(3.dp).height(30.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (done) HairLine else colorOf(c.name).fg)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            c.name,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (done) Muted else Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            c.room.replace("教学楼", ""),
+                            fontSize = 10.sp,
+                            color = Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (done) Text("已上", fontSize = 9.sp, color = Muted)
+                }
+            }
+        }
+
+        // 快捷入口
+        Row(Modifier.padding(horizontal = 14.dp).padding(top = 8.dp, bottom = 16.dp)) {
+            QuickCard("整周课表", "看七天排课", Modifier.weight(1f), true, onGoSchedule)
+            Spacer(Modifier.width(10.dp))
+            QuickCard("宿舍电量", "接口未接", Modifier.weight(1f), false) { }
+        }
+    }
+}
+
+@Composable
+private fun QuickCard(
+    title: String,
+    sub: String,
+    modifier: Modifier,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(White)
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(14.dp)
+    ) {
+        Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) Ink else Muted)
+        Text(sub, fontSize = 10.sp, color = Muted)
+    }
+}
+
 /* ==================== 课表 Tab ==================== */
 
 @Composable
@@ -230,7 +407,7 @@ private fun ScheduleTab(client: AicClient, onLogout: () -> Unit) {
     var selected by remember { mutableStateOf<Course?>(null) }
 
     LaunchedEffect(week, tab) {
-        if (tab == 0) {
+        if (tab <= 1) {
             val cached = client.cachedWeek(week)
             courses = cached.orEmpty()
             offline = false
@@ -254,9 +431,20 @@ private fun ScheduleTab(client: AicClient, onLogout: () -> Unit) {
             Modifier.fillMaxWidth().background(Green).statusBarsPadding()
                 .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 12.dp)
         ) {
-            Text("我的课表", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text(
-                "2026-2027 学年 第一学期 · 实时",
+                if (tab == 0) "今天" else "我的课表",
+                color = White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold
+            )
+            val today = LocalDate.now()
+            Text(
+                if (tab == 0) {
+                    "第 $week 周 · " + "%02d-%02d".format(today.monthValue, today.dayOfMonth) +
+                        " " + weekdayLabel(today)
+                } else {
+                    "2026-2027 学年 第一学期 · 实时"
+                },
                 color = White.copy(alpha = 0.85f),
                 fontSize = 11.sp
             )
@@ -264,7 +452,14 @@ private fun ScheduleTab(client: AicClient, onLogout: () -> Unit) {
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                0 -> ScheduleBody(
+                0 -> HomeTab(
+                    courses = courses,
+                    loading = loading,
+                    error = error,
+                    offline = offline,
+                    onGoSchedule = { tab = 1 }
+                )
+                1 -> ScheduleBody(
                     week = week,
                     anchor = anchor,
                     onWeek = { week = it },
@@ -485,14 +680,12 @@ private fun CourseCard(course: Course, onClick: () -> Unit) {
 @Composable
 private fun Placeholder(tab: Int, onLogout: () -> Unit) {
     val title = when (tab) {
-        1 -> "成绩查询"
-        2 -> "十项全能"
+        2 -> "成绩查询"
         else -> "我的"
     }
     val desc = when (tab) {
-        1 -> "接口已摸清：xscj.aspx 按学期提交，这一版先不接"
-        2 -> "接口已摸清：SXQN1/api/Intergral/GetStuDetail 返回 JSON"
-        else -> "账号会话保留在本机，退出会清空"
+        2 -> "接口已摸清：xscj.aspx 按学期提交，这一版先不接"
+        else -> "账号会话只保留在本机内存，退出即清空"
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Column(Modifier.padding(18.dp)) {
@@ -522,7 +715,7 @@ private fun Placeholder(tab: Int, onLogout: () -> Unit) {
 
 @Composable
 private fun TabBar(current: Int, onSelect: (Int) -> Unit) {
-    val labels = listOf("课表", "成绩", "十项", "我的")
+    val labels = listOf("首页", "课表", "成绩", "我的")
     Row(
         Modifier.fillMaxWidth().background(White).navigationBarsPadding().height(56.dp),
         verticalAlignment = Alignment.CenterVertically

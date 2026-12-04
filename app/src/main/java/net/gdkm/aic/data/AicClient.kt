@@ -7,7 +7,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
 import java.net.URI
-import java.net.URLEncoder
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
@@ -47,9 +46,8 @@ class AicClient(private val store: LocalStore? = null) {
     private val dayOrder = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
     companion object {
-        private const val CAS = "https://aic.gdkm.edu.cn/cas_server/login"
+        private const val LOGIN_PAGE = "https://aic.gdkm.edu.cn/cas_server/login"
         private const val JW = "https://jw.gdkm.edu.cn"
-        private const val SERVICE = "https://jw.gdkm.edu.cn/jsxsd/"
         private const val REFERER_MAIN = "$JW/jsxsd/framework/xsMainV_new.htmlx?t1=1&ggflag=&jumpid="
         private const val UA =
             "Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 " +
@@ -85,9 +83,10 @@ class AicClient(private val store: LocalStore? = null) {
         return ""
     }
 
-    private fun post(url: String, form: FormBody, referer: String): Pair<Int, String?> {
+    private fun post(url: String, form: FormBody, referer: String): Triple<Int, String?, String> {
         client.newCall(build(url, referer).post(form).build()).execute().use { resp ->
-            return resp.code to resp.header("Location")
+            val body = resp.body?.string().orEmpty()
+            return Triple(resp.code, resp.header("Location"), body)
         }
     }
 
@@ -95,21 +94,18 @@ class AicClient(private val store: LocalStore? = null) {
 
     suspend fun login(account: String, password: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val service = URLEncoder.encode(SERVICE, "UTF-8")
-            val loginUrl = "$CAS?service=$service"
-
-            // 1. 登录页：拿隐藏字段
-            val page = follow(loginUrl)
+            // 1. 登录页：学校这套是 AIC 定制 CAS，登录不带 service，
+            //    成功后先落到 /cas_server/AicLogin?ticket=...，再由它分发到各子系统。
+            val page = follow(LOGIN_PAGE)
             val doc = Jsoup.parse(page)
-            fun hidden(name: String) =
-                doc.selectFirst("input[name=$name]")?.attr("value").orEmpty()
+            fun hidden(name: String) = doc.selectFirst("input[name=$name]")?.attr("value").orEmpty()
 
             val viewState = hidden("__VIEWSTATE")
             val eventValidation = hidden("__EVENTVALIDATION")
             val viewStateGen = hidden("__VIEWSTATEGENERATOR").ifEmpty { "F768F88A" }
 
             check(viewState.isNotEmpty()) {
-                "没拿到登录页，可能是网络问题或站点已改版"
+                "没拿到登录页，先确认手机网络能打开 aic.gdkm.edu.cn"
             }
 
             // 2. 提交账号密码
@@ -122,22 +118,34 @@ class AicClient(private val store: LocalStore? = null) {
                 .add("btn_login", "登　录")
                 .build()
 
-            val (code, location) = post(loginUrl, form, loginUrl)
+            val (code, location, body) = post(LOGIN_PAGE, form, LOGIN_PAGE)
+
             if (code !in 300..399 || location.isNullOrEmpty()) {
-                throw IllegalStateException("账号或密码不对（HTTP $code）")
+                // 服务端失败时会返回 200 + alert('账号或密码错误！')
+                val serverText = Regex("""alert\('([^']*)'\)""").find(body)?.groupValues?.get(1)
+                throw IllegalStateException(
+                    when {
+                        !serverText.isNullOrEmpty() -> serverText
+                        code == 200 -> "账号或密码错误"
+                        else -> "登录失败（HTTP $code）"
+                    }
+                )
             }
 
-            // 3. 跟随票据，让 jw 建立会话
-            val ticketUrl = if (location.startsWith("http")) location else URI(loginUrl).resolve(location).toString()
-            if (!ticketUrl.contains("ticket=")) {
-                throw IllegalStateException("登录被拒绝，请检查账号状态")
-            }
-            follow(ticketUrl, loginUrl)
-            follow(REFERER_MAIN, "$JW/jsxsd/framework/xsMainV.htmlx")
+            // 3. 跟随票据进 AIC
+            val ticketUrl =
+                if (location.startsWith("http")) location else URI(LOGIN_PAGE).resolve(location).toString()
+            check(ticketUrl.contains("ticket=")) { "登录没有返回票据，可能学校限制了外部登录来源" }
 
-            // 4. 读课表参数，顺带验证会话是否真的通了
+            val aicHome = follow(ticketUrl, LOGIN_PAGE)
+            check(aicHome.isNotEmpty()) { "票据校验失败，AIC 没返回页面" }
+
+            // 4. 用已建立的 AIC 会话触发新教务的 SSO：jw 会自己跳回 CAS 换票
+            follow("$JW/jsxsd/", "$JW/")
+
+            // 5. 读课表参数，顺便验证 jw 会话是否真的通了
             loadMeta()
-            check(kbjcmsid.isNotEmpty()) { "登录成功但没读到课表参数，可能接口已变更" }
+            check(kbjcmsid.isNotEmpty()) { "登录成功，但新教务没给课表参数（教务会话没建起来）" }
         }
     }
 
