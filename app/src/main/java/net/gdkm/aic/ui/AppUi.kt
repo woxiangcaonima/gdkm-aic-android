@@ -1,0 +1,512 @@
+package net.gdkm.aic.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import net.gdkm.aic.data.AicClient
+import net.gdkm.aic.data.Course
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+
+private val Green = Color(0xFF0FAE87)
+private val BgGray = Color(0xFFF2F4F7)
+private val Ink = Color(0xFF16232E)
+private val Muted = Color(0xFF8494A3)
+private val HairLine = Color(0xFFF0F3F6)
+private val White = Color(0xFFFFFFFF)
+
+private val TERM_START: LocalDate = LocalDate.of(2026, 8, 31)
+private const val TOTAL_WEEKS = 20
+
+private val DAY_NAMES = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+private val BLOCKS = listOf(
+    "1-2节" to "08:30",
+    "3-4节" to "10:20",
+    "5-6节" to "14:00",
+    "7-8节" to "15:30",
+    "9-10节" to "18:30",
+    "11-12节" to "20:00"
+)
+
+private data class Palette(val bg: Color, val fg: Color)
+
+private val PALETTE = listOf(
+    Palette(Color(0xFFE6F6EF), Color(0xFF0C7D59)),
+    Palette(Color(0xFFE8F0FE), Color(0xFF1A57A3)),
+    Palette(Color(0xFFFDECEF), Color(0xFFA32B4A)),
+    Palette(Color(0xFFFFF3E0), Color(0xFF8A5B00)),
+    Palette(Color(0xFFEFE9FE), Color(0xFF5533A8)),
+    Palette(Color(0xFFE4F5FA), Color(0xFF0A6E85))
+)
+
+private fun colorOf(name: String): Palette {
+    var h = 0
+    for (ch in name) h = (h * 31 + ch.code) % 997
+    return PALETTE[h % PALETTE.size]
+}
+
+private fun weekOf(date: LocalDate): Int =
+    (ChronoUnit.DAYS.between(TERM_START, date).toInt() / 7) + 1
+
+private fun dateText(week: Int, dayIndex: Int): String {
+    val d = TERM_START.plusDays((((week - 1) * 7) + dayIndex).toLong())
+    return "%02d-%02d".format(d.monthValue, d.dayOfMonth)
+}
+
+private fun dayIndexOf(day: String): Int {
+    val i = DAY_NAMES.indexOf(day)
+    return if (i < 0) 0 else i
+}
+
+@Composable
+fun App() {
+    val client = remember { AicClient() }
+    var loggedIn by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    if (loggedIn) {
+        ScheduleTab(client = client, onLogout = { client.clearSession(); loggedIn = false })
+    } else {
+        LoginArea(busy = busy, error = error) { user, pwd ->
+            busy = true
+            error = null
+            scope.launch {
+                val result = client.login(user, pwd)
+                busy = false
+                if (result.isSuccess) {
+                    loggedIn = true
+                } else {
+                    error = result.exceptionOrNull()?.message ?: "登录失败"
+                }
+            }
+        }
+    }
+}
+
+/* ==================== 登录 ==================== */
+
+@Composable
+private fun LoginArea(busy: Boolean, error: String?, onLogin: (String, String) -> Unit) {
+    var user by remember { mutableStateOf("") }
+    var pwd by remember { mutableStateOf("") }
+
+    Column(
+        Modifier.fillMaxSize().background(BgGray).verticalScroll(rememberScrollState())
+    ) {
+        Column(
+            Modifier.fillMaxWidth().background(Green).statusBarsPadding()
+                .padding(horizontal = 24.dp).padding(top = 28.dp, bottom = 32.dp)
+        ) {
+            Text("AIC 助手", color = White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text("广东科贸 · 课表直连", color = White.copy(alpha = 0.85f), fontSize = 12.sp)
+        }
+
+        Column(Modifier.padding(20.dp)) {
+            OutlinedTextField(
+                value = user,
+                onValueChange = { user = it },
+                label = { Text("学号") },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = pwd,
+                onValueChange = { pwd = it },
+                label = { Text("密码") },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (!error.isNullOrEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(error, color = Color(0xFFD1483C), fontSize = 11.sp)
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Button(
+                onClick = { onLogin(user.trim(), pwd) },
+                enabled = !busy && user.isNotBlank() && pwd.isNotBlank(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Green),
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = White,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text("登录", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "密码只用来向学校服务器换取会话，本地不保存、不发给第三方。",
+                color = Muted,
+                fontSize = 9.sp,
+                lineHeight = 14.sp
+            )
+        }
+    }
+}
+
+/* ==================== 课表 Tab ==================== */
+
+@Composable
+private fun ScheduleTab(client: AicClient, onLogout: () -> Unit) {
+    var tab by remember { mutableStateOf(0) }
+    var week by remember { mutableStateOf(weekOf(LocalDate.now()).coerceIn(1, TOTAL_WEEKS)) }
+    var courses by remember { mutableStateOf<List<Course>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf<Course?>(null) }
+
+    LaunchedEffect(week, tab) {
+        if (tab == 0) {
+            loading = true
+            error = null
+            runCatching { client.fetchWeek(week) }
+                .onSuccess { courses = it }
+                .onFailure {
+                    courses = emptyList()
+                    error = it.message ?: "加载失败"
+                }
+            loading = false
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(BgGray)) {
+        Column(
+            Modifier.fillMaxWidth().background(Green).statusBarsPadding()
+                .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 12.dp)
+        ) {
+            Text("我的课表", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "2026-2027 学年 第一学期 · 实时",
+                color = White.copy(alpha = 0.85f),
+                fontSize = 11.sp
+            )
+        }
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (tab) {
+                0 -> ScheduleBody(
+                    week = week,
+                    onWeek = { week = it },
+                    courses = courses,
+                    loading = loading,
+                    error = error,
+                    onSelect = { selected = it }
+                )
+                else -> Placeholder(tab, onLogout)
+            }
+        }
+
+        TabBar(current = tab, onSelect = { tab = it })
+    }
+
+    selected?.let { c ->
+        AlertDialog(
+            onDismissRequest = { selected = null },
+            confirmButton = {
+                TextButton(onClick = { selected = null }) { Text("关闭") }
+            },
+            title = { Text(c.name, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    DetailRow("时间", "${c.startTime} - ${c.endTime}")
+                    DetailRow("星期", "${c.day} ${c.date}")
+                    DetailRow("教师", c.teacher.ifEmpty { "未标注" })
+                    DetailRow("地点", c.room.ifEmpty { "未标注" })
+                    DetailRow("周次", c.weekText.ifEmpty { "未标注" })
+                    DetailRow("节次", c.periodText.ifEmpty { "—" })
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(label, color = Muted, fontSize = 11.sp, modifier = Modifier.width(40.dp))
+        Text(value, color = Ink, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun ScheduleBody(
+    week: Int,
+    onWeek: (Int) -> Unit,
+    courses: List<Course>,
+    loading: Boolean,
+    error: String?,
+    onSelect: (Course) -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        // 周切换
+        Row(
+            Modifier.padding(horizontal = 12.dp).padding(top = 10.dp, bottom = 8.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp)).background(White)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = { if (week > 1) onWeek(week - 1) }) {
+                Text("‹", fontSize = 18.sp, color = Green)
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("第 $week 周", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Text(
+                    "${dateText(week, 0)} ~ ${dateText(week, 6)}",
+                    fontSize = 10.sp,
+                    color = Muted
+                )
+            }
+            TextButton(onClick = { if (week < TOTAL_WEEKS) onWeek(week + 1) }) {
+                Text("›", fontSize = 18.sp, color = Green)
+            }
+        }
+
+        Box(
+            Modifier.weight(1f).padding(horizontal = 12.dp)
+                .clip(RoundedCornerShape(14.dp)).background(White)
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                // 表头
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Spacer(Modifier.width(44.dp))
+                    for (d in 0..6) {
+                        Column(
+                            Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                DAY_NAMES[d],
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Ink
+                            )
+                            Text(dateText(week, d), fontSize = 8.sp, color = Muted)
+                        }
+                    }
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(HairLine))
+
+                // 6 个大节
+                for (b in 0..5) {
+                    Row(Modifier.fillMaxWidth().height(62.dp)) {
+                        Column(
+                            Modifier.width(44.dp).fillMaxHeight(),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                BLOCKS[b].first,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Ink
+                            )
+                            Text(BLOCKS[b].second, fontSize = 7.sp, color = Muted)
+                        }
+                        for (d in 0..6) {
+                            Box(
+                                Modifier.weight(1f).fillMaxHeight()
+                                    .border(0.5.dp, HairLine)
+                            ) {
+                                val course = courses.firstOrNull {
+                                    it.blockIndex == b && dayIndexOf(it.day) == d
+                                }
+                                if (course != null) {
+                                    CourseCard(course) { onSelect(course) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (loading) {
+                Box(
+                    Modifier.fillMaxSize().background(White.copy(alpha = 0.7f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = Green, strokeWidth = 2.dp)
+                }
+            }
+
+            if (!loading && !error.isNullOrEmpty()) {
+                Box(
+                    Modifier.fillMaxSize().background(White.copy(alpha = 0.94f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(error, color = Color(0xFFD1483C), fontSize = 11.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Text("下拉无效，点箭头重试或重新登录", color = Muted, fontSize = 9.sp)
+                    }
+                }
+            }
+
+            if (!loading && error.isNullOrEmpty() && courses.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("第 $week 周暂无课程安排", color = Muted, fontSize = 11.sp)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun CourseCard(course: Course, onClick: () -> Unit) {
+    val p = colorOf(course.name)
+    Column(
+        Modifier.fillMaxSize().padding(2.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(p.bg)
+            .clickable(onClick = onClick)
+            .padding(3.dp)
+    ) {
+        Text(
+            course.name,
+            fontSize = 8.sp,
+            lineHeight = 10.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            fontWeight = FontWeight.Bold,
+            color = p.fg
+        )
+        Text(
+            course.room.replace("教学楼", ""),
+            fontSize = 6.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = p.fg.copy(alpha = 0.8f)
+        )
+    }
+}
+
+/* ==================== 其他 Tab ==================== */
+
+@Composable
+private fun Placeholder(tab: Int, onLogout: () -> Unit) {
+    val title = when (tab) {
+        1 -> "成绩查询"
+        2 -> "十项全能"
+        else -> "我的"
+    }
+    val desc = when (tab) {
+        1 -> "接口已摸清：xscj.aspx 按学期提交，这一版先不接"
+        2 -> "接口已摸清：SXQN1/api/Intergral/GetStuDetail 返回 JSON"
+        else -> "账号会话保留在本机，退出会清空"
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(Modifier.padding(18.dp)) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
+            Spacer(Modifier.height(4.dp))
+            Text(desc, fontSize = 11.sp, color = Muted, lineHeight = 16.sp)
+        }
+        Box(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                .clip(RoundedCornerShape(14.dp)).background(White)
+                .padding(vertical = 40.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("这一版先把课表跑通\n其余模块用同样的方式接", fontSize = 11.sp, color = Muted)
+        }
+        if (tab == 3) {
+            Spacer(Modifier.height(16.dp))
+            TextButton(
+                onClick = onLogout,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+            ) {
+                Text("退出登录", color = Color(0xFFD1483C), fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabBar(current: Int, onSelect: (Int) -> Unit) {
+    val labels = listOf("课表", "成绩", "十项", "我的")
+    Row(
+        Modifier.fillMaxWidth().background(White).navigationBarsPadding().height(56.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        labels.forEachIndexed { i, label ->
+            Column(
+                Modifier.weight(1f).fillMaxHeight().clickable { onSelect(i) },
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    Modifier.width(18.dp).height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (i == current) Green else Color.Transparent)
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    label,
+                    fontSize = 11.sp,
+                    color = if (i == current) Green else Muted,
+                    fontWeight = if (i == current) FontWeight.Bold else FontWeight.Normal
+                )
+            }
+        }
+    }
+}

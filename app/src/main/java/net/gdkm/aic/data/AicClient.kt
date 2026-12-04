@@ -1,0 +1,192 @@
+package net.gdkm.aic.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.jsoup.Jsoup
+import java.net.URI
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+/**
+ * AIC（CAS 统一身份认证）+ 新教务系统（强智 jsxsd）的请求层。
+ *
+ * 链路：
+ *  1. GET  /cas_server/login?service=https://jw.gdkm.edu.cn/jsxsd/   → 拿 __VIEWSTATE 等隐藏字段 + 种子 Cookie
+ *  2. POST /cas_server/login?service=...                             → 302 到 jw?ticket=ST-xxx
+ *  3. GET  jw?ticket=...                                             → jw 建立自己的会话（Cookie 自动保存）
+ *  4. GET  /jsxsd/framework/xsMainV_new.htmlx                        → 解析 kbjcmsid / 学期
+ *  5. GET  /jsxsd/framework/mainV_index_loadkb.htmlx?zc=N&...        → 该周真实课表 HTML
+ *
+ * 第 5 步按周请求，所以每一周拿到的都是服务器当下的真实课表，
+ * 不是从单周快照推算出来的。
+ */
+class AicClient {
+
+    private val jar = MemoryCookieJar()
+
+    private val client = OkHttpClient.Builder()
+        .cookieJar(jar)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    /** 课表接口的两个必填参数，从 xsMainV_new 页面里读出来的 */
+    private var kbjcmsid: String = ""
+    private var semester: String = ""
+
+    private val dayOrder = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+    companion object {
+        private const val CAS = "https://aic.gdkm.edu.cn/cas_server/login"
+        private const val JW = "https://jw.gdkm.edu.cn"
+        private const val SERVICE = "https://jw.gdkm.edu.cn/jsxsd/"
+        private const val REFERER_MAIN = "$JW/jsxsd/framework/xsMainV_new.htmlx?t1=1&ggflag=&jumpid="
+        private const val UA =
+            "Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+    }
+
+    // ---------------- 基础请求 ----------------
+
+    private fun build(url: String, referer: String?): Request.Builder {
+        val b = Request.Builder().url(url).header("User-Agent", UA)
+        b.header("Accept-Language", "zh-CN,zh;q=0.9")
+        if (!referer.isNullOrEmpty()) b.header("Referer", referer)
+        return b
+    }
+
+    /** 手动跟随 302，返回最终页面 HTML（OkHttp 里关掉了自动重定向，方便逐步建会话） */
+    private fun follow(url: String, referer: String? = null, maxHops: Int = 8, asString: Boolean = true): String {
+        var current = url
+        var ref = referer
+        var hops = 0
+        while (hops < maxHops) {
+            client.newCall(build(current, ref).build()).execute().use { resp ->
+                val loc = resp.header("Location")
+                if (resp.code in 300..399 && !loc.isNullOrEmpty()) {
+                    ref = current
+                    current = if (loc.startsWith("http")) loc else URI(current).resolve(loc).toString()
+                    hops++
+                } else {
+                    return if (asString) resp.body?.string().orEmpty() else resp.code.toString()
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun post(url: String, form: FormBody, referer: String): Pair<Int, String?> {
+        client.newCall(build(url, referer).post(form).build()).execute().use { resp ->
+            return resp.code to resp.header("Location")
+        }
+    }
+
+    // ---------------- 登录 ----------------
+
+    suspend fun login(account: String, password: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val service = URLEncoder.encode(SERVICE, "UTF-8")
+            val loginUrl = "$CAS?service=$service"
+
+            // 1. 登录页：拿隐藏字段
+            val page = follow(loginUrl)
+            val doc = Jsoup.parse(page)
+            fun hidden(name: String) =
+                doc.selectFirst("input[name=$name]")?.attr("value").orEmpty()
+
+            val viewState = hidden("__VIEWSTATE")
+            val eventValidation = hidden("__EVENTVALIDATION")
+            val viewStateGen = hidden("__VIEWSTATEGENERATOR").ifEmpty { "F768F88A" }
+
+            check(viewState.isNotEmpty()) {
+                "没拿到登录页，可能是网络问题或站点已改版"
+            }
+
+            // 2. 提交账号密码
+            val form = FormBody.Builder()
+                .add("__VIEWSTATE", viewState)
+                .add("__VIEWSTATEGENERATOR", viewStateGen)
+                .add("__EVENTVALIDATION", eventValidation)
+                .add("signupInputUserName", account)
+                .add("signupInputPassword", password)
+                .add("btn_login", "登　录")
+                .build()
+
+            val (code, location) = post(loginUrl, form, loginUrl)
+            if (code !in 300..399 || location.isNullOrEmpty()) {
+                throw IllegalStateException("账号或密码不对（HTTP $code）")
+            }
+
+            // 3. 跟随票据，让 jw 建立会话
+            val ticketUrl = if (location.startsWith("http")) location else URI(loginUrl).resolve(location).toString()
+            if (!ticketUrl.contains("ticket=")) {
+                throw IllegalStateException("登录被拒绝，请检查账号状态")
+            }
+            follow(ticketUrl, loginUrl)
+            follow(REFERER_MAIN, "$JW/jsxsd/framework/xsMainV.htmlx")
+
+            // 4. 读课表参数，顺带验证会话是否真的通了
+            loadMeta()
+            check(kbjcmsid.isNotEmpty()) { "登录成功但没读到课表参数，可能接口已变更" }
+        }
+    }
+
+    // ---------------- 页面参数 ----------------
+
+    private fun loadMeta() {
+        val html = follow(REFERER_MAIN, "$JW/jsxsd/framework/xsMainV.htmlx")
+        if (html.isEmpty()) return
+
+        val doc = Jsoup.parse(html)
+
+        // kbjcmsid：当前选中的"节次模式" li 的 data-value
+        kbjcmsid = doc.selectFirst("li[name=kbjcmsid].layui-this")?.attr("data-value").orEmpty()
+        if (kbjcmsid.isEmpty()) {
+            kbjcmsid = Regex("""name="kbjcmsid"[^>]*data-value="([^"]+)"""")
+                .find(html)?.groupValues?.get(1).orEmpty()
+        }
+
+        // 学期：下拉框里的文本，形如 2026-2027-1
+        semester = doc.selectFirst("select[lay-filter=xnxq] option")?.text()?.trim().orEmpty()
+        if (semester.isEmpty()) {
+            semester = Regex("""xnxq01id="\+"([^"]+)"""")
+                .find(html)?.groupValues?.get(1).orEmpty()
+        }
+    }
+
+    // ---------------- 课表 ----------------
+
+    /**
+     * 拉取某一周的真实课表。
+     * @param week 周次，从 1 开始
+     */
+    suspend fun fetchWeek(week: Int): List<Course> = withContext(Dispatchers.IO) {
+        if (kbjcmsid.isEmpty() || semester.isEmpty()) loadMeta()
+
+        val url = "$JW/jsxsd/framework/mainV_index_loadkb.htmlx" +
+            "?zc=$week&kbjcmsid=$kbjcmsid&xnxq01id=$semester&xswk=false"
+
+        val html = follow(url, REFERER_MAIN)
+        if (html.isEmpty()) throw IllegalStateException("课表为空，可能是登录已过期")
+        if (html.contains("cas_server/login") || html.contains("authserver")) {
+            throw IllegalStateException("登录已过期，请重新登录")
+        }
+
+        ScheduleParser.parse(html).sortedWith(
+            compareBy<Course> { dayOrder.indexOf(it.day).let { i -> if (i < 0) 99 else i } }
+                .thenBy { it.startTime }
+        )
+    }
+
+    fun clearSession() {
+        jar.clear()
+        kbjcmsid = ""
+        semester = ""
+    }
+}
